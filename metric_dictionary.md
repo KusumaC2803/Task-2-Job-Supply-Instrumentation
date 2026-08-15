@@ -1,33 +1,54 @@
 # Job Supply Instrumentation — Metric Dictionary
 
-## Purpose
+## Task 3 — Company Funnel
 
-This document defines the metrics used in the Job Supply dashboard,
-their source, calculation and business purpose.
+### Company Activation Rate
 
-The goal is to make every dashboard number traceable to the database
-and understandable during the live demo.
+Definition:
+Percentage of companies that have at least one job.
 
----
+Source:
+companies.company_id and jobs.company_id
 
-## 1. Job Records
+Calculation:
+Companies with jobs / Total companies × 100
 
-### Metric
+Decision:
+Shows whether registered companies are contributing job supply.
 
-Job Records
+### Job Event Coverage
 
-### Definition
+Definition:
+Percentage of jobs represented by a successful job_posted event.
 
-Number of unique job records stored in the `jobs` table.
+Source:
+jobs.job_id and job_events.job_id
 
-### Source
+Calculation:
+Successful instrumented job posts / Total jobs × 100
 
-Database table:
+Decision:
+Shows how much of the current job supply is covered by marketplace event instrumentation.
 
-`jobs`
+### Event Freshness
 
-### SQL
+Definition:
+Most recent event_time available in job_events.
 
-```sql
-SELECT COUNT(DISTINCT job_id)
-FROM jobs;
+Source:
+job_events.event_time
+
+Decision:
+Helps identify whether marketplace event data is arriving as expected.
+
+### Company Supply Funnel
+
+Stages:
+1. Companies
+2. Companies With Jobs
+3. Total Jobs
+4. Active Jobs
+5. Instrumented Job Posts
+
+Note:
+The current Marketplace dataset contains job_posted events only. Student search, job-view, application and candidate-fit events are not currently available, so those metrics are not included in the funnel.

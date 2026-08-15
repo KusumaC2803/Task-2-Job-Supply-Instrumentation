@@ -61,18 +61,18 @@ def save_job(
 
     # Save the job
     cursor.execute("""
-    INSERT INTO jobs
-    (
-        job_id,
-        company_id,
-        job_title,
-        description,
-        location,
-        status,
-        posted_at,
-        source
-    )
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        INSERT INTO jobs
+        (
+            job_id,
+            company_id,
+            job_title,
+            description,
+            location,
+            status,
+            posted_at,
+            source
+        )
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
     """, (
         job_id,
         company_id,
@@ -88,14 +88,14 @@ def save_job(
     for skill in selected_skills:
 
         cursor.execute("""
-        INSERT INTO job_skills
-        (
-            job_id,
-            skill_name,
-            skill_level,
-            source
-        )
-        VALUES (?, ?, ?, ?)
+            INSERT INTO job_skills
+            (
+                job_id,
+                skill_name,
+                skill_level,
+                source
+            )
+            VALUES (?, ?, ?, ?)
         """, (
             job_id,
             skill.lower(),
@@ -105,16 +105,16 @@ def save_job(
 
     # Create job_posted event
     cursor.execute("""
-    INSERT INTO job_events
-    (
-        event_name,
-        job_id,
-        company_id,
-        event_time,
-        status,
-        source
-    )
-    VALUES (?, ?, ?, ?, ?, ?)
+        INSERT INTO job_events
+        (
+            event_name,
+            job_id,
+            company_id,
+            event_time,
+            status,
+            source
+        )
+        VALUES (?, ?, ?, ?, ?, ?)
     """, (
         "job_posted",
         job_id,
@@ -250,6 +250,134 @@ def get_dashboard_data():
 
 
 # ---------------------------------
+# Company Funnel - Task 3
+# ---------------------------------
+
+def get_company_funnel():
+
+    connection = get_connection()
+
+    funnel = pd.read_sql_query("""
+        WITH company_metrics AS (
+            SELECT
+                COUNT(DISTINCT c.company_id) AS total_companies,
+                COUNT(DISTINCT j.company_id) AS companies_with_jobs
+            FROM companies c
+            LEFT JOIN jobs j
+                ON c.company_id = j.company_id
+        ),
+
+        job_metrics AS (
+            SELECT
+                COUNT(DISTINCT job_id) AS total_jobs,
+                COUNT(DISTINCT CASE
+                    WHEN status = 'active' THEN job_id
+                END) AS active_jobs
+            FROM jobs
+        ),
+
+        event_metrics AS (
+            SELECT
+                COUNT(DISTINCT CASE
+                    WHEN event_name = 'job_posted'
+                     AND status = 'success'
+                    THEN job_id
+                END) AS instrumented_job_posts
+            FROM job_events
+        )
+
+        SELECT
+            cm.total_companies,
+            cm.companies_with_jobs,
+            jm.total_jobs,
+            jm.active_jobs,
+            em.instrumented_job_posts,
+
+            ROUND(
+                100.0 * cm.companies_with_jobs
+                / NULLIF(cm.total_companies, 0),
+                2
+            ) AS company_activation_rate,
+
+            ROUND(
+                100.0 * em.instrumented_job_posts
+                / NULLIF(jm.total_jobs, 0),
+                2
+            ) AS job_event_coverage
+
+        FROM company_metrics cm
+        CROSS JOIN job_metrics jm
+        CROSS JOIN event_metrics em
+    """, connection)
+
+    # Marketplace event quality
+    quality = pd.read_sql_query("""
+        SELECT
+            COUNT(*) AS total_events,
+
+            SUM(
+                CASE
+                    WHEN event_name = 'job_posted'
+                     AND status = 'success'
+                    THEN 1
+                    ELSE 0
+                END
+            ) AS successful_events,
+
+            SUM(
+                CASE
+                    WHEN event_name = 'job_posted'
+                     AND status != 'success'
+                    THEN 1
+                    ELSE 0
+                END
+            ) AS failed_events,
+
+            COUNT(DISTINCT job_id) AS event_jobs,
+
+            MAX(event_time) AS latest_event
+
+        FROM job_events
+    """, connection)
+
+    # Check for events that do not have a matching job
+    orphan_events = pd.read_sql_query("""
+        SELECT COUNT(*) AS value
+        FROM job_events e
+        LEFT JOIN jobs j
+            ON e.job_id = j.job_id
+        WHERE j.job_id IS NULL
+    """, connection).iloc[0]["value"]
+
+    # Check for jobs without a company
+    jobs_without_company = pd.read_sql_query("""
+        SELECT COUNT(*) AS value
+        FROM jobs j
+        LEFT JOIN companies c
+            ON j.company_id = c.company_id
+        WHERE c.company_id IS NULL
+    """, connection).iloc[0]["value"]
+
+    # Check for jobs without posted date
+    missing_posted_at = pd.read_sql_query("""
+        SELECT COUNT(*) AS value
+        FROM jobs
+        WHERE posted_at IS NULL
+           OR TRIM(posted_at) = ''
+    """, connection).iloc[0]["value"]
+
+    connection.close()
+
+    return (
+        funnel.iloc[0],
+        quality.iloc[0],
+        orphan_events,
+        jobs_without_company,
+        missing_posted_at
+    )
+
+
+# ---------------------------------
 # Streamlit settings
 # ---------------------------------
 
@@ -267,7 +395,7 @@ st.set_page_config(
 st.title("💼 PlaceMux — Job Supply")
 
 st.caption(
-    "Job posting, skill thresholds and supply-side instrumentation"
+    "Job posting, company funnel, skill thresholds and supply-side instrumentation"
 )
 
 
@@ -464,8 +592,236 @@ with dashboard_tab:
     ) = get_dashboard_data()
 
     # ---------------------------------
-    # KPI cards
+    # Task 3 - Company Funnel
     # ---------------------------------
+
+    (
+        funnel,
+        funnel_quality,
+        orphan_events,
+        jobs_without_company,
+        missing_posted_at
+    ) = get_company_funnel()
+
+    st.divider()
+
+    st.header("Company Supply Funnel")
+
+    st.caption(
+        "Tracks company participation and job supply using "
+        "persisted marketplace data."
+    )
+
+    # ---------------------------------
+    # Company Funnel KPI cards
+    # ---------------------------------
+
+    funnel_col1, funnel_col2, funnel_col3, funnel_col4 = st.columns(4)
+
+    funnel_col1.metric(
+        "Companies",
+        f"{int(funnel['total_companies']):,}"
+    )
+
+    funnel_col2.metric(
+        "Companies With Jobs",
+        f"{int(funnel['companies_with_jobs']):,}"
+    )
+
+    funnel_col3.metric(
+        "Total Jobs",
+        f"{int(funnel['total_jobs']):,}"
+    )
+
+    funnel_col4.metric(
+        "Active Jobs",
+        f"{int(funnel['active_jobs']):,}"
+    )
+
+    # ---------------------------------
+    # Conversion metrics
+    # ---------------------------------
+
+    st.subheader("Funnel Conversion")
+
+    conversion_col1, conversion_col2 = st.columns(2)
+
+    conversion_col1.metric(
+        "Company Activation Rate",
+        f"{funnel['company_activation_rate']:.2f}%"
+    )
+
+    conversion_col2.metric(
+        "Job Event Coverage",
+        f"{funnel['job_event_coverage']:.2f}%"
+    )
+
+    # ---------------------------------
+    # Funnel chart
+    # ---------------------------------
+
+    funnel_data = pd.DataFrame({
+        "Stage": [
+            "Companies",
+            "Companies With Jobs",
+            "Total Jobs",
+            "Active Jobs",
+            "Instrumented Job Posts"
+        ],
+        "Count": [
+            int(funnel["total_companies"]),
+            int(funnel["companies_with_jobs"]),
+            int(funnel["total_jobs"]),
+            int(funnel["active_jobs"]),
+            int(funnel["instrumented_job_posts"])
+        ]
+    })
+
+    st.subheader("Company Supply Funnel")
+
+    st.bar_chart(
+        funnel_data.set_index("Stage")["Count"]
+    )
+
+    # ---------------------------------
+    # Marketplace event coverage
+    # ---------------------------------
+
+    st.subheader("Marketplace Event Coverage")
+
+    event_col1, event_col2, event_col3 = st.columns(3)
+
+    event_col1.metric(
+        "Successful job_posted Events",
+        f"{int(funnel_quality['successful_events']):,}"
+    )
+
+    event_col2.metric(
+        "Failed Events",
+        f"{int(funnel_quality['failed_events']):,}"
+    )
+
+    event_col3.metric(
+        "Orphan Events",
+        f"{int(orphan_events):,}"
+    )
+
+    if funnel_quality["latest_event"]:
+
+        st.info(
+            f"Latest available marketplace event: "
+            f"{funnel_quality['latest_event']}"
+        )
+
+    else:
+
+        st.warning(
+            "No marketplace events are currently available."
+        )
+
+    st.caption(
+        "Current event coverage is limited to job_posted events. "
+        "Student search, job-view, application and candidate-fit "
+        "events are not available in the current dataset."
+    )
+
+    # ---------------------------------
+    # Task 3 data quality
+    # ---------------------------------
+
+    st.subheader("Company Funnel Data Quality")
+
+    quality_col1, quality_col2, quality_col3, quality_col4 = st.columns(4)
+
+    if duplicate_jobs == 0:
+
+        quality_col1.success(
+            "✓ Duplicate job IDs: 0"
+        )
+
+    else:
+
+        quality_col1.warning(
+            f"Duplicate job IDs: {duplicate_jobs}"
+        )
+
+    if missing_job_ids == 0:
+
+        quality_col2.success(
+            "✓ Missing job IDs: 0"
+        )
+
+    else:
+
+        quality_col2.warning(
+            f"Missing job IDs: {missing_job_ids}"
+        )
+
+    if jobs_without_company == 0:
+
+        quality_col3.success(
+            "✓ Jobs without company: 0"
+        )
+
+    else:
+
+        quality_col3.warning(
+            f"Jobs without company: {jobs_without_company}"
+        )
+
+    if missing_posted_at == 0:
+
+        quality_col4.success(
+            "✓ Missing posted dates: 0"
+        )
+
+    else:
+
+        quality_col4.warning(
+            f"Missing posted dates: {missing_posted_at}"
+        )
+
+    # ---------------------------------
+    # Business interpretation
+    # ---------------------------------
+
+    st.subheader("Business Interpretation")
+
+    if funnel["company_activation_rate"] >= 70:
+
+        st.success(
+            "Company supply is well established: most companies "
+            "currently have at least one job."
+        )
+
+    else:
+
+        st.warning(
+            "Company activation is below 70%. The onboarding or "
+            "job-posting journey may need investigation."
+        )
+
+    if funnel["job_event_coverage"] < 1:
+
+        st.warning(
+            "Event coverage is very low. The current database "
+            "contains job inventory, but only a small number of "
+            "jobs have persisted job_posted events."
+        )
+
+    st.write(
+        "Decision: improve Marketplace event coverage before "
+        "drawing conclusions about student search, job views, "
+        "applications or candidate fit."
+    )
+
+    # ---------------------------------
+    # Existing Task 2 KPI cards
+    # ---------------------------------
+
+    st.divider()
+
+    st.subheader("Overall Job Supply")
 
     col1, col2, col3, col4 = st.columns(4)
 
@@ -556,7 +912,7 @@ with dashboard_tab:
         )
 
     # ---------------------------------
-    # Data quality
+    # Existing data quality
     # ---------------------------------
 
     st.subheader("Data Quality")
