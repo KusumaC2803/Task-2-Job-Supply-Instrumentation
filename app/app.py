@@ -5,7 +5,7 @@ import uuid
 import pandas as pd
 
 
-DB_PATH = "data/jobs.db"
+DB_PATH = "data/deploy_jobs.db"
 
 
 # ---------------------------------
